@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="pt-br">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>CLICKTEST – Steri World 1-1 (Fase 1)</title>
+  <!-- Phaser 3 (stable) via jsDelivr -->
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.90.0/dist/phaser.min.js"></script>
+  <style>
+    html, body { margin:0; padding:0; background:#0b1020; height:100%; overflow:hidden; }
+    #game { width:100vw; height:100vh; }
+    /* Touch controls */
+    .pad {
+      position: fixed; bottom: 18px; z-index: 10; user-select: none; -webkit-user-select:none;
+      display:flex; gap:12px; align-items:center;
+    }
+    .pad.left { left: 18px; }
+    .pad.right { right: 18px; }
+    .btn {
+      width: 68px; height: 68px; border-radius: 16px;
+      border: 2px solid rgba(255,255,255,0.25);
+      background: rgba(255,255,255,0.08);
+      color: rgba(255,255,255,0.9);
+      font: 700 18px/1 system-ui, -apple-system, Segoe UI, Roboto, Arial;
+      display:flex; align-items:center; justify-content:center;
+      touch-action: none;
+    }
+    .btn:active { transform: scale(0.98); background: rgba(255,255,255,0.14); }
+    .hint {
+      position: fixed; top: 10px; left: 10px; z-index: 10;
+      color: rgba(255,255,255,0.75);
+      font: 600 12px/1.2 system-ui, -apple-system, Segoe UI, Roboto, Arial;
+      opacity: 0.9;
+    }
+  </style>
+</head>
+<body>
+  <div class="hint">Toque: ◀ ▶ para andar, ▲ para pular</div>
+  <div id="game"></div>
+
+  <div class="pad left">
+    <div class="btn" id="btnLeft">◀</div>
+    <div class="btn" id="btnRight">▶</div>
+  </div>
+  <div class="pad right">
+    <div class="btn" id="btnJump">▲</div>
+  </div>
+
+<script>
+(() => {
+  const W = Math.max(360, window.innerWidth);
+  const H = Math.max(640, window.innerHeight);
+
+  const config = {
+    type: Phaser.AUTO,
+    parent: 'game',
+    width: W,
+    height: H,
+    physics: {
+      default: 'arcade',
+      arcade: { gravity: { y: 1200 }, debug: false }
+    },
+    scene: { preload, create, update }
+  };
+
+  let cursors;
+  let player, platforms, enemies, hazards;
+  let hudText;
+  let logReduction = 6;
+  let score = 0;
+
+  // Touch state
+  const touch = { left:false, right:false, jump:false };
+
+  // Simple helpers
+  function clamp(v, a, b){ return Math.max(a, Math.min(b, v)); }
+
+  new Phaser.Game(config);
+
+  function preload() {
+    // No external assets: we generate textures at runtime
+  }
+
+  function create() {
+    const scene = this;
+    const worldWidth = 2200; // side scroll
+
+    // Camera + world bounds
+    this.physics.world.setBounds(0, 0, worldWidth, H);
+    this.cameras.main.setBounds(0, 0, worldWidth, H);
+
+    // --- Generate textures (ClickTest + enemies + tiles) ---
+    makeTextures(this);
+
+    // Background "CME" room: gradient + panels
+    drawBackground(this, worldWidth, H);
+
+    // Platforms (floor + tables)
+    platforms = this.physics.add.staticGroup();
+
+    // Floor
+    addRectPlatform(platforms, worldWidth/2, H-30, worldWidth, 60);
+
+    // Table blocks
+    addRectPlatform(platforms, 520, H-190, 420, 30);
+    addRectPlatform(platforms, 1050, H-260, 360, 30);
+    addRectPlatform(platforms, 1500, H-210, 420, 30);
+
+    // "Boxes" like Mario blocks (cosmetic)
+    placeBlocks(this, 860, H-380, 3);
+    placeBlocks(this, 1320, H-420, 2);
+    placeSteriBlock(this, 1720, H-410); // power-up block
+
+    // Player (ClickTest)
+    player = this.physics.add.sprite(160, H-120, 'clicktest');
+    player.setCollideWorldBounds(true);
+    player.setBounce(0.05);
+    player.body.setSize(44, 62, true);
+
+    // Enemies: spores/bacteria
+    enemies = this.physics.add.group({ bounceX: 1, bounceY: 0.2, collideWorldBounds: true });
+
+    spawnEnemy(this, 620, H-120, 'sporeGreen', 80);
+    spawnEnemy(this, 980, H-320, 'bactPink', -70);
+    spawnEnemy(this, 1320, H-120, 'sporeBlue', 90);
+    spawnEnemy(this, 1750, H-120, 'bactGreen', -85);
+
+    // Hazards: biohazard bin area (touch = damage)
+    hazards = this.physics.add.staticGroup();
+    addHazard(this, 350, H-92, 90, 70);  // bin zone
+    addHazard(this, 1180, H-92, 110, 70); // “spill” zone
+
+    // Collisions
+    this.physics.add.collider(player, platforms);
+    this.physics.add.collider(enemies, platforms);
+    this.physics.add.collider(enemies, enemies);
+
+    // Player vs enemies: stomp to defeat, else take LOG damage
+    this.physics.add.overlap(player, enemies, (p, e) => {
+      // If player falling and above enemy -> stomp
+      if (p.body.velocity.y > 120 && p.y < e.y) {
+        e.disableBody(true, true);
+        score += 250;
+        p.setVelocityY(-420);
+      } else {
+        takeDamage(scene);
+        // small knockback
+        const dir = (p.x < e.x) ? -1 : 1;
+        p.setVelocityX(260 * dir);
+        p.setVelocityY(-260);
+      }
+    }, null, this);
+
+    // Player vs hazards
+    this.physics.add.overlap(player, hazards, () => {
+      takeDamage(scene);
+      player.setVelocityY(-380);
+      player.setX(player.x - 60);
+    }, null, this);
+
+    // Camera follow
+    this.cameras.main.startFollow(player, true, 0.12, 0.12);
+
+    // HUD
+    hudText = this.add.text(14, 12, '', {
+      fontFamily: 'system-ui, -apple-system, Segoe UI, Roboto, Arial',
+      fontSize: '16px',
+      fontStyle: '700',
+      color: '#eaf0ff'
+    }).setScrollFactor(0).setShadow(0, 2, '#00000066', 2);
+
+    // Keyboard
+    cursors = this.input.keyboard.createCursorKeys();
+
+    // Touch buttons
+    hookTouch('btnLeft',  v => touch.left = v);
+    hookTouch('btnRight', v => touch.right = v);
+    hookTouch('btnJump',  v => touch.jump = v);
+
+    // Goal: reach right end
+    this.goalX = worldWidth - 180;
+    this.winText = this.add.text(W/2, H/2, '', {
+      fontFamily: 'system-ui, -apple-system, Segoe UI, Roboto, Arial',
+      fontSize: '24px',
+      fontStyle: '800',
+      color: '#ffffff'
+    }).setOrigin(0.5).setScrollFactor(0).setAlpha(0);
+  }
+
+  function update() {
+    if (!player || !player.body) return;
+
+    // Movement
+    const left  = (cursors.left?.isDown || touch.left);
+    const right = (cursors.right?.isDown || touch.right);
+    const jump  = (Phaser.Input.Keyboard.JustDown(cursors.space) ||
+                   Phaser.Input.Keyboard.JustDown(cursors.up) ||
+                   touch.jump);
+
+    const speed = 220;
+    if (left)  player.setVelocityX(-speed);
+    else if (right) player.setVelocityX(speed);
+    else player.setVelocityX(0);
+
+    // Jump (only if on ground)
+    if (jump && player.body.blocked.down) {
+      player.setVelocityY(-520);
+    }
+    // consume one-shot touch jump
+    touch.jump = false;
+
+    // HUD text
+    hudText.setText(
+      `CLICKTEST    LOG REDUCTION: ${logReduction}\n` +
+      `SCORE: ${String(score).padStart(6,'0')}    STERI-WORLD 1-1`
+    );
+
+    // Win condition
+    if (player.x > this.goalX) {
+      this.winText.setText('Fase 1 completa! ✅\nPróxima: Lavagem Ultrassônica (1-2)');
+      this.winText.setAlpha(1);
+      player.setVelocityX(0);
+    }
+
+    // Lose
+    if (logReduction <= 0) {
+      this.winText.setText('FALHA DE ESTERILIZAÇÃO ☣️\nLOG REDUCTION = 0');
+      this.winText.setAlpha(1);
+      player.setVelocity(0,0);
+      player.setTint(0xff4444);
+      this.physics.pause();
+    }
+  }
+
+  function takeDamage(scene) {
+    if (scene._invuln) return;
+    logReduction = clamp(logReduction - 1, 0, 6);
+    scene._invuln = true;
+    scene.tweens.add({
+      targets: player, alpha: 0.25, yoyo: true, repeat: 6, duration: 80,
+      onComplete: () => { player.alpha = 1; scene._invuln = false; }
+    });
+  }
+
+  // --- Texture generation ---
+  function makeTextures(scene){
+    const g = scene.add.graphics();
+
+    // ClickTest (tube + cap + label)
+    g.clear();
+    g.fillStyle(0x101827, 0); // transparent
+    g.fillStyle(0xffffff, 1);
+    g.fillRoundedRect(0, 10, 56, 70, 12); // body
+    g.fillStyle(0x6d28d9, 1);
+    g.fillRoundedRect(6, 0, 44, 22, 10); // cap
+    g.fillStyle(0x22c55e, 1);
+    g.fillRoundedRect(7, 38, 42, 16, 6); // label
+    g.fillStyle(0x111827, 1);
+    g.fillCircle(20, 30, 4); // eyes
+    g.fillCircle(36, 30, 4);
+    g.lineStyle(3, 0x111827, 1);
+    g.beginPath(); g.arc(28, 40, 10, 0, Math.PI, false); g.strokePath(); // smile
+    g.generateTexture('clicktest', 56, 80);
+
+    // Enemies
+    makeSpiky(scene, 'sporeGreen', 0x22c55e);
+    makeSpiky(scene, 'sporeBlue',  0x60a5fa);
+    makeFuzzy(scene, 'bactPink',   0xfb7185);
+    makeFuzzy(scene, 'bactGreen',  0x34d399);
+
+    // Block
+    g.clear();
+    g.fillStyle(0x9ca3af, 1); g.fillRoundedRect(0,0,44,44,6);
+    g.lineStyle(2,0xe5e7eb,1); g.strokeRoundedRect(0,0,44,44,6);
+    g.generateTexture('block', 44, 44);
+
+    // Steri block
+    g.clear();
+    g.fillStyle(0xf59e0b, 1); g.fillRoundedRect(0,0,52,52,8);
+    g.fillStyle(0x16a34a, 1); g.fillRoundedRect(20,10,12,32,4);
+    g.fillRoundedRect(10,20,32,12,4);
+    g.generateTexture('steriBlock', 52, 52);
+
+    g.destroy();
+  }
+
+  function makeSpiky(scene, key, color){
+    const g = scene.add.graphics();
+    g.clear();
+    g.fillStyle(color, 1);
+    g.fillCircle(28, 28, 20);
+    g.lineStyle(3, color, 1);
+    for (let i=0;i<10;i++){
+      const a = (Math.PI*2) * (i/10);
+      const x1 = 28 + Math.cos(a)*22;
+      const y1 = 28 + Math.sin(a)*22;
+      const x2 = 28 + Math.cos(a)*28;
+      const y2 = 28 + Math.sin(a)*28;
+      g.beginPath(); g.moveTo(x1,y1); g.lineTo(x2,y2); g.strokePath();
+    }
+    g.fillStyle(0x0b1020, 1);
+    g.fillCircle(20, 26, 3); g.fillCircle(36, 26, 3);
+    g.generateTexture(key, 56, 56);
+    g.destroy();
+  }
+
+  function makeFuzzy(scene, key, color){
+    const g = scene.add.graphics();
+    g.clear();
+    g.fillStyle(color, 1);
+    g.fillCircle(30, 30, 22);
+    g.fillStyle(0x0b1020, 1);
+    g.fillCircle(22, 28, 4); g.fillCircle(38, 28, 4);
+    g.lineStyle(3, 0x0b1020, 1);
+    g.beginPath(); g.arc(30, 40, 10, 0, Math.PI, false); g.strokePath();
+    g.generateTexture(key, 60, 60);
+    g.destroy();
+  }
+
+  // --- Background + scenery ---
+  function drawBackground(scene, worldWidth, H){
+    const bg = scene.add.graphics();
+    // Wall
+    bg.fillStyle(0x24324a, 1);
+    bg.fillRect(0,0,worldWidth,H);
+
+    // Light panels
+    bg.fillStyle(0x2f405e, 1);
+    for (let x=0; x<worldWidth; x+=220){
+      bg.fillRoundedRect(x+20, 90, 180, 90, 12);
+    }
+
+    // Floor grid
+    bg.lineStyle(1, 0x132038, 1);
+    for (let y=H-220; y<H; y+=22){
+      bg.beginPath(); bg.moveTo(0,y); bg.lineTo(worldWidth,y); bg.strokePath();
+    }
+    for (let x=0; x<worldWidth; x+=34){
+      bg.beginPath(); bg.moveTo(x,H-220); bg.lineTo(x,H); bg.strokePath();
+    }
+
+    // Door "CME"
+    bg.fillStyle(0x1f2937, 1);
+    bg.fillRoundedRect(120, H-330, 140, 240, 14);
+    bg.fillStyle(0x0ea5e9, 1);
+    bg.fillRoundedRect(140, H-300, 100, 60, 10);
+    bg.fillStyle(0xe5e7eb, 1);
+    bg.fillCircle(245, H-210, 6);
+    bg.fillStyle(0xe5e7eb, 0.7);
+    bg.fillRect(140, H-235, 100, 120);
+
+    // Text label
+    scene.add.text(145, H-292, 'CME', {
+      fontFamily:'system-ui, -apple-system, Segoe UI, Roboto, Arial',
+      fontSize:'22px', fontStyle:'900', color:'#06202b'
+    });
+
+    // Biohazard bin (cosmetic)
+    bg.fillStyle(0xef4444, 1);
+    bg.fillRoundedRect(310, H-150, 80, 90, 10);
+    bg.fillStyle(0x111827, 0.85);
+    bg.fillTriangle(350, H-128, 332, H-98, 368, H-98);
+    bg.fillCircle(350, H-112, 6);
+
+    // Autoclave silhouette (right side)
+    bg.fillStyle(0x111827, 0.55);
+    bg.fillRoundedRect(1780, H-300, 280, 220, 16);
+    bg.fillStyle(0x0b1020, 0.55);
+    bg.fillCircle(1915, H-190, 70);
+    scene.add.text(1800, H-290, 'AUTOCLAVE', {
+      fontFamily:'system-ui, -apple-system, Segoe UI, Roboto, Arial',
+      fontSize:'18px', fontStyle:'900', color:'#cbd5e1'
+    });
+
+    bg.setDepth(-10);
+  }
+
+  function addRectPlatform(group, x, y, w, h){
+    const rect = group.scene.add.rectangle(x, y, w, h, 0x0b1020, 0.55);
+    rect.setStrokeStyle(2, 0x94a3b8, 0.25);
+    group.add(rect);
+  }
+
+  function placeBlocks(scene, x, y, count){
+    for (let i=0;i<count;i++){
+      scene.add.image(x + i*54, y, 'block').setDepth(-1);
+    }
+  }
+
+  function placeSteriBlock(scene, x, y){
+    scene.add.image(x, y, 'steriBlock').setDepth(-1);
+    scene.add.text(x-22, y-8, 'STERI', {
+      fontFamily:'system-ui, -apple-system, Segoe UI, Roboto, Arial',
+      fontSize:'10px', fontStyle:'900', color:'#06202b'
+    }).setDepth(-1);
+  }
+
+  function spawnEnemy(scene, x, y, key, vx){
+    const e = enemies.create(x, y, key);
+    e.setVelocityX(vx);
+    e.setBounce(1, 0.2);
+    e.body.setSize(36, 36, true);
+  }
+
+  function addHazard(scene, x, y, w, h){
+    const zone = scene.add.rectangle(x, y, w, h, 0xf97316, 0.18);
+    zone.setStrokeStyle(2, 0xf97316, 0.35);
+    hazards.add(zone);
+  }
+
+  function hookTouch(id, setState){
+    const el = document.getElementById(id);
+    const on = (v) => (e) => { e.preventDefault(); setState(v); };
+
+    el.addEventListener('pointerdown', on(true), { passive:false });
+    el.addEventListener('pointerup', on(false), { passive:false });
+    el.addEventListener('pointercancel', on(false), { passive:false });
+    el.addEventListener('pointerleave', on(false), { passive:false });
+  }
+})();
+</script>
+</body>
+</html>
